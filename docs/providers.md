@@ -22,7 +22,7 @@ If a leaf uses modules from a cloud with no matching `providers.yaml`, twig erro
     <provider-config-key>: <value>
 ```
 
-The top-level key matches the `<cloud>` segment in module source paths (e.g. `aws` matches modules with source `aws/5/vpc`).
+The top-level key matches the `<cloud>` segment in module source paths (e.g. `aws` matches modules with source `aws/5/vpc`). Each entry accepts only `source` and `config`; any other key is a fatal error. Provider versions are not set here — see [Pinning provider versions](#pinning-provider-versions).
 
 ### Example — single provider
 
@@ -202,6 +202,32 @@ Rules:
   with the cloud (`aws.<name>`) in the generated HCL.
 - Overriding the module's default provider is done with a bare cloud
   key: `providers: {aws: <alias>}` renders `providers = {aws = aws.<alias>}`.
+
+## Pinning provider versions
+
+By default the constraint is `~> <major>.0` from the module source path, and twig runs `terraform init -upgrade` on every invocation. Terraform therefore installs the newest matching release each time, and leaves on the same cloud can drift apart. Pin the version with `provider_versions:`:
+
+```yaml
+# infra/aws/vars.yaml — applies to every AWS leaf
+provider_versions:
+  aws: "5.82.2"
+```
+
+```hcl
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0, 5.82.2"  # from: infra/aws/vars.yaml: provider_versions
+    }
+```
+
+- Set it in `infra/<cloud>/vars.yaml` or any deeper `vars.yaml`, or in a leaf. Closest wins per provider; the leaf wins over every `vars.yaml`. Not accepted in `infra/vars.yaml`, which spans all clouds.
+- To roll a new version out in stages, override the pin in a deeper `vars.yaml` (for example one environment's) first, then move the shared pin.
+- The key is a provider declared in `providers.yaml`; a typo is a fatal error. A pin for a declared provider the leaf does not use has no effect.
+- The value must be a quoted string. It is passed to Terraform as-is; use an exact version, the only form that gives every run the same provider.
+- The pin narrows the path constraint instead of replacing it. A pin outside the path major (`"6.1.0"` with `aws/5/*` modules) fails at `terraform init`. Modules' own version constraints still apply.
+- Aliased provider blocks share the pin. A leaf with no modules emits the pin alone.
+
+When introducing a pin across existing leaves, use the newest version any of them already runs: a leaf whose state was written by a newer provider can fail to plan on an older one.
 
 ## See also
 

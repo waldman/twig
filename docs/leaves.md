@@ -20,6 +20,12 @@ provider_aliases:                           # optional — see providers.md
   <cloud>:
     - {account: <account>, region: <region>}
 
+provider_versions:                          # optional — see providers.md
+  <provider>: "<version>"
+
+env_files:                                  # optional — see vars-yaml.md
+  - <path>
+
 modules:                                    # required
   <instance_key>:
     source: <cloud>/<version>/<module-name>
@@ -31,6 +37,7 @@ modules:                                    # required
 
 Rules:
 
+- Only the keys shown above are accepted, at the top level, in a module entry, and in a `provider_aliases` entry. Anything else (a typo such as `provider_version:` or `var:`) is a fatal error. Keys inside `vars:` values are free-form.
 - Instance keys are unique within the file, and become both the Terraform module label (`module "<instance_key>"`) and the value of the `module` path variable injected into that module call.
 - Instance keys and `remotes` aliases may not be `modules`, `remotes`, or `vars` (reserved ref namespaces).
 - Instance keys and `remotes` aliases must match `[a-zA-Z_][a-zA-Z0-9_]*`. Twig's `${...}` references cannot address a key containing a hyphen or any other character, so such keys are rejected.
