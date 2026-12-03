@@ -35,6 +35,9 @@ All errors below are fatal — twig exits non-zero without invoking Terraform.
 | `infra/<cloud>/providers.yaml` missing for a cloud used by the leaf | fatal |
 | `providers.yaml` present but missing an entry for a cloud used by the leaf | fatal |
 | `env_files:` key present in `providers.yaml` (use `vars.yaml` at the same level) | fatal |
+| Key other than `source` or `config` in a `providers.yaml` entry (e.g. `version:`) | fatal |
+| `provider_versions` key that is not a provider declared in `infra/<cloud>/providers.yaml`, whether set in the leaf or in any `vars.yaml` | fatal |
+| `provider_versions` value that is not a non-empty string | fatal |
 | `provider_aliases` entry missing `account` or `region` | fatal |
 | Duplicate `(account, region)` entry, or duplicate derived alias name, in one cloud's `provider_aliases` list | fatal |
 | `provider_aliases` cloud not declared in `providers.yaml` | fatal |
@@ -56,6 +59,7 @@ All errors below are fatal — twig exits non-zero without invoking Terraform.
 | `remotes` alias conflicts with a module instance key in the same leaf | fatal |
 | `remotes` leaf path does not match the path convention | fatal |
 | Module `source` missing for a declared module instance | fatal |
+| Unknown key at the leaf's top level, in a module entry, or in a `provider_aliases` entry (see `specs/02_leaf_file.md`, Rules) | fatal |
 
 ### References
 
@@ -74,7 +78,8 @@ Applied against the **effective** context — leaf modules, effective merged
 
 | Condition | Error |
 |---|---|
-| Unknown top-level key in a `vars.yaml` file (only `vars:`, `remotes:`, `module_defaults:`, and `env_files:` are accepted) | fatal |
+| Unknown top-level key in a `vars.yaml` file (only `vars:`, `remotes:`, `module_defaults:`, `env_files:`, and `provider_versions:` are accepted) | fatal |
+| `provider_versions:` in `infra/vars.yaml` (it is accepted from `infra/<cloud>/vars.yaml` down) | fatal |
 | Reserved path variable used as a key inside a `vars.yaml` file's `vars:` block | fatal |
 | Reserved path variable used as a key inside any `module_defaults.<source>` map | fatal |
 | Reserved ref namespace (`modules`, `remotes`, `vars`) used as a `remotes` alias in `vars.yaml` | fatal |

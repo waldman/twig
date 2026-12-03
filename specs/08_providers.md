@@ -9,8 +9,10 @@ alongside its subtree:
 infra/<cloud>/providers.yaml
 ```
 
-This file declares the Terraform provider source, version, and configuration
-for that cloud. twig reads it during generation and emits the corresponding
+This file declares the Terraform provider source and configuration for that
+cloud. Versions are not set here: the constraint comes from the module
+source path, optionally narrowed by `provider_versions` (see "Provider
+versions" below). twig reads it during generation and emits the corresponding
 `required_providers` entries and `provider {}` blocks.
 
 ### Format
@@ -34,6 +36,9 @@ for that cloud. twig reads it during generation and emits the corresponding
   `features: {}` becomes `features {}`). Nesting is recursive.
 - `env_files:` is **not** valid in `providers.yaml` — use `vars.yaml` at the
   same level instead. twig will error if `env_files:` is present.
+- Each entry accepts only `source` and `config`. Any other key (for example
+  `version:`) is a fatal error, so a setting twig does not support is never
+  silently ignored.
 
 ### Multi-cloud
 
@@ -161,3 +166,82 @@ module "peering" {
   provider block in this leaf.
 - The value must be an alias name declared in `provider_aliases` for that
   cloud.
+
+## Provider versions
+
+By default each provider's constraint is `~> <major>.0`, from the module
+source path. Terraform installs the newest version that satisfies it, and
+twig runs `terraform init -upgrade` on every invocation (see
+`specs/05_cli.md`), so the installed version moves whenever a new provider
+release appears, and leaves on the same cloud can resolve different
+versions. `provider_versions:` pins it:
+
+```yaml
+provider_versions:
+  aws: "5.82.2"
+```
+
+### Where it may be set
+
+- In any `vars.yaml` from `infra/<cloud>/vars.yaml` downwards (see
+  `specs/07_inherited_vars.md`). Not in `infra/vars.yaml`: that file applies
+  to every cloud, and its keys could not be checked against one
+  `providers.yaml`.
+- In the leaf, as an override.
+
+Merge is per provider key; the closest file wins, and the leaf wins over
+every `vars.yaml`. The typical setup is one entry per provider in
+`infra/<cloud>/vars.yaml`, overridden in a deeper `vars.yaml` (for example
+one environment's) to roll a new version out in stages.
+
+### Rules
+
+- The key is a provider entry key from `infra/<cloud>/providers.yaml` (the
+  same name as the first segment of module source paths, e.g. `aws`,
+  `datadog`). A key not declared there is a fatal error, wherever in the
+  hierarchy it is set.
+- A declared provider that the leaf does not use is not an error: the entry
+  has no effect on that leaf.
+- The value is a non-empty string, passed through to Terraform unchanged.
+  twig does not parse it. An exact version (`"5.82.2"`) is recommended: it
+  is the only form that gives every run the same provider.
+
+### Generated constraint
+
+The pin narrows the path-derived constraint instead of replacing it:
+
+| Leaf | `version` in `required_providers` |
+|---|---|
+| modules using `aws/5/*`, no pin | `"~> 5.0"` |
+| modules using `aws/5/*`, pin `"5.82.2"` | `"~> 5.0, 5.82.2"` |
+| no modules, pin `"5.82.2"` | `"5.82.2"` |
+| no modules, no pin | omitted |
+
+The source path stays the contract for the major version. A pin outside it
+(`"6.1.0"` with `aws/5/*` modules) is not checked by twig; Terraform rejects
+it at `init` because no version satisfies both constraints. Constraints in
+the modules' own `required_providers` still apply, and Terraform combines
+them with the root constraint in the same way.
+
+Aliased provider blocks share the provider's `required_providers` entry, so
+they use the same pinned version.
+
+The `version` line carries a provenance comment naming where the pin came
+from, in the same form as module arguments (`specs/04_generation.md`):
+
+```hcl
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0, 5.82.2"  # from: infra/aws/vars.yaml: provider_versions
+    }
+```
+
+A pin set in the leaf shows `# from: leaf: provider_versions`. An unpinned
+`version` line has no comment.
+
+### Changing a pin
+
+Pinning a leaf to a version older than the one that last wrote its state can
+fail when a resource's schema changed between the two versions. When
+introducing a pin across existing leaves, use the newest version any of them
+already runs, then move all of them forward together.

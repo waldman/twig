@@ -17,7 +17,7 @@ skipped.
 
 ## Top-level structure
 
-Four top-level sections are recognised. All are optional; any other
+Five top-level sections are recognised. All are optional; any other
 top-level key is rejected.
 
 ```yaml
@@ -33,6 +33,9 @@ module_defaults:
 
 env_files:
   - <path>   # shell-expandable; supports ${cloud}, ${profile}, etc. and ~/
+
+provider_versions:   # not in infra/vars.yaml
+  <provider>: "<version-constraint>"
 ```
 
 Merge across the hierarchy is **per-key at the leaf of each section**,
@@ -224,6 +227,24 @@ special case, no per-environment documentation needed.
 ~/.azure/profiles/my-subscription-prod ← prod credentials (written by CI)
 ```
 
+## `provider_versions:` — provider version pins
+
+Pins the version of a provider declared in `infra/<cloud>/providers.yaml`
+for every leaf below the file:
+
+```yaml
+# infra/aws/vars.yaml
+provider_versions:
+  aws: "5.82.2"
+```
+
+- Accepted in `infra/<cloud>/vars.yaml` and below, not in `infra/vars.yaml`.
+- Each key must be a provider declared in `infra/<cloud>/providers.yaml`.
+- A leaf may override any entry with its own `provider_versions:`.
+
+Generation, validation and rollout rules are in `specs/08_providers.md`
+("Provider versions").
+
 ## Merge order (all sections)
 
 For each file in the hierarchy order — `infra/vars.yaml` → `infra/<cloud>/vars.yaml`
@@ -237,13 +258,15 @@ For each file in the hierarchy order — `infra/vars.yaml` → `infra/<cloud>/va
 - `env_files:` — lists concatenate; shallowest first, deepest appended
   last. Within the combined list, later files override earlier ones for
   duplicate keys.
+- `provider_versions:` — per-provider; closer wins.
 
 Value replacement is always wholesale. A map value at one level is
 replaced entirely by a map value at a lower level; no deep merge into
 map contents.
 
-The leaf's own `modules.<instance>.vars` and `remotes:` merge last
-(after all vars.yaml files), leaf wins per-key. The leaf's own
+The leaf's own `modules.<instance>.vars`, `remotes:` and
+`provider_versions:` merge last (after all vars.yaml files), leaf wins
+per-key. The leaf's own
 `env_files:` is appended last to the combined list.
 
 ## Provenance
