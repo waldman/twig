@@ -26,10 +26,14 @@ Commands:
   destroy  Generate main.tf, auto-init if needed, run terraform destroy
   output   Generate main.tf, auto-init if needed, run terraform output
   state    Generate main.tf, auto-init if needed, run terraform state <subcmd>
+  version  Print twig's version (also: --version)
 
 The leaf file must be a .yaml file at:
   infra/<cloud>/<profile>/<region>/<environment>/<class>/<component>.yaml
 `
+
+// version is replaced at release build time: -ldflags "-X main.version=<tag>".
+var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -53,6 +57,14 @@ func expandEnvFilePath(raw string, seg *pathparse.Segments) (string, error) {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version") {
+		if len(args) > 1 {
+			return fmt.Errorf("%s takes no arguments", args[0])
+		}
+		fmt.Println("twig " + version)
+		return nil
+	}
+
 	if len(args) < 2 {
 		fmt.Print(usage)
 		return nil
