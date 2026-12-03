@@ -7,6 +7,7 @@ twig <command> <leaf-file> [-- <terraform-flags>...]
 ```
 
 `<leaf-file>` is required: a relative or absolute path to a leaf `.yaml` file.
+The one exception is `twig version`, which takes no arguments.
 
 | Command | Behavior |
 |---|---|
@@ -17,6 +18,7 @@ twig <command> <leaf-file> [-- <terraform-flags>...]
 | `twig destroy <leaf>` | Generate `main.tf` → init → `terraform destroy` |
 | `twig output <leaf>` | Generate `main.tf` → init → `terraform output` |
 | `twig state <leaf>` | Generate `main.tf` → init → `terraform state <subcmd>` |
+| `twig version` | Print twig's own version. No leaf, no Terraform invocation. |
 
 **Init**: every command except `show` writes `main.tf` and
 `.terraform-version` into the cache dir (see `specs/03_cache.md`). `plan`,
@@ -32,6 +34,13 @@ pass-through flags.
 `specs/04_generation.md` §5). Instances marked sensitive appear as
 `<sensitive>` in the listing; `twig output <leaf> -- <instance>` or
 `twig output <leaf> -- -json` prints their values.
+
+**Version**: `twig version` prints one line, `twig <version>`, to stdout
+and exits 0. `--version` is an alias. Any argument after `version` is an
+error. Release binaries print their tag, embedded by goreleaser at build
+time (`-X main.version={{.Tag}}`): `twig v0.6.0`. Any other build prints
+`twig dev`. It reports twig's version only; `terraform version` reports
+Terraform's.
 
 **Pass-through flags**: flags after `--` are forwarded verbatim to Terraform.
 
