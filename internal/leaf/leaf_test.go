@@ -631,3 +631,124 @@ func TestLoadInherited_remotesAliasHyphenRejected(t *testing.T) {
 		t.Errorf("expected hyphen-rejection error, got: %v", err)
 	}
 }
+
+func TestLoad_providerVersions(t *testing.T) {
+	path := writeLeaf(t, `
+provider_versions:
+  aws: "5.82.2"
+  datadog: ">= 3.40"
+modules:
+  vpc:
+    source: aws/5/vpc
+`)
+	l, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.ProviderVersions["aws"] != "5.82.2" || l.ProviderVersions["datadog"] != ">= 3.40" {
+		t.Errorf("unexpected provider_versions: %v", l.ProviderVersions)
+	}
+}
+
+func TestLoad_providerVersionsRejectsNonString(t *testing.T) {
+	for name, value := range map[string]string{
+		"unquoted number": "5.0",
+		"empty string":    `""`,
+		"null":            "",
+		"list":            `["5.82.2"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeLeaf(t, "provider_versions:\n  aws: "+value+"\nmodules:\n  vpc:\n    source: aws/5/vpc\n")
+			_, err := Load(path)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), `provider_versions["aws"]`) {
+				t.Errorf("error should name the entry, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoad_unknownKeysRejected(t *testing.T) {
+	cases := map[string]struct{ yaml, want string }{
+		"top level": {
+			"provider_version:\n  aws: \"5.82.2\"\nmodules:\n  vpc:\n    source: aws/5/vpc\n",
+			`unknown top-level key "provider_version"`,
+		},
+		"module entry": {
+			"modules:\n  vpc:\n    source: aws/5/vpc\n    var:\n      x: 1\n",
+			`module "vpc": unknown key "var"`,
+		},
+		"provider_aliases entry": {
+			"provider_aliases:\n  aws:\n    - {account: shared, region: us-west-2, profile: x}\nmodules:\n  vpc:\n    source: aws/5/vpc\n",
+			`provider_aliases["aws"]: unknown key "profile"`,
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeLeaf(t, c.yaml))
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want it to contain %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestLoad_freeFormVarsKeysAccepted(t *testing.T) {
+	path := writeLeaf(t, `
+modules:
+  vpc:
+    source: aws/5/vpc
+    vars:
+      vpc_tags:
+        anything: goes
+        nested: {free: form}
+`)
+	if _, err := Load(path); err != nil {
+		t.Fatalf("keys inside vars values must not be checked: %v", err)
+	}
+}
+
+func TestLoadInherited_providerVersionsLowerWins(t *testing.T) {
+	root, seg := makeInfraTree(t)
+	writeVarsYAML(t, filepath.Join(root, "infra", "aws"), "provider_versions:\n  aws: \"5.80.0\"\n  datadog: \"3.40.0\"\n")
+	envDir := filepath.Join(root, "infra", "aws", "myprofile", "us-east-1", "production")
+	writeVarsYAML(t, envDir, "provider_versions:\n  aws: \"5.82.2\"\n")
+
+	inh, err := LoadInherited(root, seg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inh.ProviderVersions["aws"] != "5.82.2" || inh.ProviderVersions["datadog"] != "3.40.0" {
+		t.Errorf("unexpected merge: %v", inh.ProviderVersions)
+	}
+	if got := inh.ProviderVersionsOrigins["aws"]; got != filepath.Join(envDir, "vars.yaml") {
+		t.Errorf("aws origin = %q", got)
+	}
+}
+
+func TestLoadInherited_providerVersionsRejectedAtInfraRoot(t *testing.T) {
+	root, seg := makeInfraTree(t)
+	writeVarsYAML(t, filepath.Join(root, "infra"), "provider_versions:\n  aws: \"5.82.2\"\n")
+
+	_, err := LoadInherited(root, seg)
+	if err == nil {
+		t.Fatal("expected error for provider_versions in infra/vars.yaml, got nil")
+	}
+	if !strings.Contains(err.Error(), "provider_versions") {
+		t.Errorf("error should name provider_versions, got: %v", err)
+	}
+}
+
+func TestLoadInherited_providerVersionsRejectsNonString(t *testing.T) {
+	root, seg := makeInfraTree(t)
+	writeVarsYAML(t, filepath.Join(root, "infra", "aws"), "provider_versions:\n  aws: 5.0\n")
+
+	if _, err := LoadInherited(root, seg); err == nil {
+		t.Fatal("expected error for unquoted numeric version, got nil")
+	}
+}

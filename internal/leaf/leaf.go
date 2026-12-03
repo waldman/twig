@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -69,6 +70,9 @@ type Inherited struct {
 	ModuleDefaultsOrigins map[string]map[string]string      // source → var → source vars.yaml path
 
 	EnvFiles []string // accumulated from all vars.yaml levels, shallowest first
+
+	ProviderVersions        map[string]string // provider → version constraint
+	ProviderVersionsOrigins map[string]string // provider → source vars.yaml path
 }
 
 // Leaf is the parsed leaf file. Declaration order is preserved for both
@@ -88,13 +92,68 @@ type Leaf struct {
 	ProviderAliases     map[string][]ProviderAlias
 
 	EnvFiles []string // raw paths declared in this leaf file's env_files: key
+
+	ProviderVersions map[string]string // provider → version constraint, leaf overrides
 }
 
 type rawLeaf struct {
-	RemoteState     yaml.Node `yaml:"remotes"`
-	Modules         yaml.Node `yaml:"modules"`
-	ProviderAliases yaml.Node `yaml:"provider_aliases"`
-	EnvFiles        []string  `yaml:"env_files"`
+	RemoteState      yaml.Node `yaml:"remotes"`
+	Modules          yaml.Node `yaml:"modules"`
+	ProviderAliases  yaml.Node `yaml:"provider_aliases"`
+	ProviderVersions yaml.Node `yaml:"provider_versions"`
+	EnvFiles         []string  `yaml:"env_files"`
+}
+
+// Accepted keys at each fixed level of a leaf file. Keys inside vars values
+// are free-form and never checked.
+var (
+	leafTopLevelKeys       = []string{"modules", "remotes", "provider_aliases", "provider_versions", "env_files"}
+	moduleEntryKeys        = []string{"source", "providers", "vars"}
+	providerAliasEntryKeys = []string{"account", "region"}
+)
+
+// checkKeys rejects any key of a YAML mapping node that is not in allowed.
+// Non-mapping nodes (absent or null sections) pass; their shape is checked
+// where they are decoded.
+func checkKeys(node *yaml.Node, allowed []string) error {
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		ok := false
+		for _, a := range allowed {
+			if key == a {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("unknown key %q (accepted: %s)", key, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
+}
+
+// parseProviderVersions decodes a provider_versions mapping. Each value must
+// be a non-empty YAML string: an unquoted number such as 5.0 would reach
+// Terraform as 5, so it is rejected with a hint to quote it.
+func parseProviderVersions(node *yaml.Node) (map[string]string, error) {
+	out := make(map[string]string)
+	if node.Kind == 0 || node.Tag == "!!null" {
+		return out, nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("provider_versions must be a map of provider to version")
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		name, val := node.Content[i].Value, node.Content[i+1]
+		if val.Kind != yaml.ScalarNode || val.Tag != "!!str" || val.Value == "" {
+			return nil, fmt.Errorf("provider_versions[%q]: value must be a non-empty quoted string, e.g. \"5.82.2\"", name)
+		}
+		out[name] = val.Value
+	}
+	return out, nil
 }
 
 func Load(leafFile string) (*Leaf, error) {
@@ -103,16 +162,32 @@ func Load(leafFile string) (*Leaf, error) {
 		return nil, fmt.Errorf("cannot read %s: %w", leafFile, err)
 	}
 
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", leafFile, err)
+	}
+	if len(doc.Content) > 0 {
+		if err := checkKeys(doc.Content[0], leafTopLevelKeys); err != nil {
+			return nil, fmt.Errorf("%s: %s", leafFile, strings.Replace(err.Error(), "unknown key", "unknown top-level key", 1))
+		}
+	}
+
 	var raw rawLeaf
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", leafFile, err)
 	}
 
+	providerVersions, err := parseProviderVersions(&raw.ProviderVersions)
+	if err != nil {
+		return nil, err
+	}
+
 	l := &Leaf{
-		RemoteState:     make(map[string]string),
-		Modules:         make(map[string]*Module),
-		ProviderAliases: make(map[string][]ProviderAlias),
-		EnvFiles:        raw.EnvFiles,
+		RemoteState:      make(map[string]string),
+		Modules:          make(map[string]*Module),
+		ProviderAliases:  make(map[string][]ProviderAlias),
+		ProviderVersions: providerVersions,
+		EnvFiles:         raw.EnvFiles,
 	}
 
 	// parse remotes first — needed for alias conflict check below
@@ -143,6 +218,9 @@ func Load(leafFile string) (*Leaf, error) {
 		if _, conflict := l.RemoteState[key]; conflict {
 			return nil, fmt.Errorf("module key %q conflicts with remotes alias of the same name", key)
 		}
+		if err := checkKeys(nodes[i+1], moduleEntryKeys); err != nil {
+			return nil, fmt.Errorf("module %q: %w", key, err)
+		}
 		var mod Module
 		if err := nodes[i+1].Decode(&mod); err != nil {
 			return nil, fmt.Errorf("module %q: %w", key, err)
@@ -163,6 +241,11 @@ func Load(leafFile string) (*Leaf, error) {
 	nodes = raw.ProviderAliases.Content
 	for i := 0; i+1 < len(nodes); i += 2 {
 		cloud := nodes[i].Value
+		for _, entry := range nodes[i+1].Content {
+			if err := checkKeys(entry, providerAliasEntryKeys); err != nil {
+				return nil, fmt.Errorf("provider_aliases[%q]: %w", cloud, err)
+			}
+		}
 		var aliases []ProviderAlias
 		if err := nodes[i+1].Decode(&aliases); err != nil {
 			return nil, fmt.Errorf("provider_aliases[%q]: %w", cloud, err)
@@ -190,10 +273,11 @@ func Load(leafFile string) (*Leaf, error) {
 
 // varsYamlAllowedTopLevel — accepted top-level keys in a vars.yaml file.
 var varsYamlAllowedTopLevel = map[string]bool{
-	"vars":            true,
-	"remotes":         true,
-	"module_defaults": true,
-	"env_files":       true,
+	"vars":              true,
+	"remotes":           true,
+	"module_defaults":   true,
+	"env_files":         true,
+	"provider_versions": true,
 }
 
 type varsYamlFile struct {
@@ -202,6 +286,8 @@ type varsYamlFile struct {
 	ModuleDefaults map[string]map[string]interface{} `yaml:"module_defaults"`
 	EnvFiles       []string                          `yaml:"env_files"`
 	Extra          map[string]yaml.Node              `yaml:",inline"`
+
+	ProviderVersions yaml.Node `yaml:"provider_versions"`
 }
 
 // LoadInherited walks from infra/ down through each path segment, merging
@@ -227,9 +313,12 @@ func LoadInherited(root string, seg *pathparse.Segments) (*Inherited, error) {
 		RemoteStateOrigins:    make(map[string]string),
 		ModuleDefaults:        make(map[string]map[string]interface{}),
 		ModuleDefaultsOrigins: make(map[string]map[string]string),
+
+		ProviderVersions:        make(map[string]string),
+		ProviderVersionsOrigins: make(map[string]string),
 	}
 
-	for _, dir := range dirs {
+	for i, dir := range dirs {
 		path := filepath.Join(dir, "vars.yaml")
 		data, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
@@ -244,8 +333,23 @@ func LoadInherited(root string, seg *pathparse.Segments) (*Inherited, error) {
 		}
 		for k := range file.Extra {
 			if !varsYamlAllowedTopLevel[k] {
-				return nil, fmt.Errorf("%s: unknown top-level key %q (accepted: vars, remotes, module_defaults, env_files)", path, k)
+				return nil, fmt.Errorf("%s: unknown top-level key %q (accepted: vars, remotes, module_defaults, env_files, provider_versions)", path, k)
 			}
+		}
+
+		// provider_versions — per provider, closer wins. Not accepted in
+		// infra/vars.yaml: it applies to every cloud, so its keys could not
+		// be checked against a single providers.yaml.
+		if i == 0 && file.ProviderVersions.Kind != 0 {
+			return nil, fmt.Errorf("%s: provider_versions is not accepted here; set it in infra/<cloud>/vars.yaml or below", path)
+		}
+		versions, err := parseProviderVersions(&file.ProviderVersions)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		for name, v := range versions {
+			inh.ProviderVersions[name] = v
+			inh.ProviderVersionsOrigins[name] = path
 		}
 
 		// vars
