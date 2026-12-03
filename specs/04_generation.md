@@ -17,7 +17,7 @@ terraform {
     # one entry per distinct cloud used by the leaf's modules
     <provider-hcl-name> = {
       source  = "<registry-source>"
-      version = "~> <major>.0"
+      version = "~> <major>.0[, <pin>]"  # from: <origin of the pin, if pinned>
     }
   }
   backend "s3" {
@@ -31,14 +31,17 @@ terraform {
 each cloud used by the leaf (see `specs/08_providers.md`) — one entry per
 cloud, shared by that cloud's aliased provider blocks. The `<major>`
 segment in the version constraint comes from the module source path — e.g.
-a module sourced from `aws/5/vpc` yields `version = "~> 5.0"`.
+a module sourced from `aws/5/vpc` yields `version = "~> 5.0"`. An effective
+`provider_versions` entry for the provider appends `, <pin>` and adds a
+provenance comment (rules in `specs/08_providers.md`, "Provider versions").
 
 ### 2. provider blocks
 
 One block per distinct cloud used by the leaf's modules. A leaf with no
 modules emits one block per cloud declared in `providers.yaml` instead, with
-`required_providers` entries that carry no version constraint, so Terraform
-can still plan the destruction of resources left in state. Config values are
+`required_providers` entries that carry no version constraint unless a
+`provider_versions` pin applies (then the pin alone), so Terraform can still
+plan the destruction of resources left in state. Config values are
 taken from `infra/<cloud>/providers.yaml`, with `${cloud|profile|region|environment|class|component}`
 path-variable substitutions applied.
 

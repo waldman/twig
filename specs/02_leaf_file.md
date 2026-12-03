@@ -25,10 +25,24 @@ modules:
 provider_aliases:                    # optional — see "Provider aliases"
   <cloud>:
     - {account: <account>, region: <region>}
+
+provider_versions:                   # optional — see "Provider versions"
+  <provider>: "<version-constraint>"
+
+remotes:                             # optional — see "Remote state references"
+  <alias>: <path-to-leaf.yaml>
+
+env_files:                           # optional — see specs/07_inherited_vars.md
+  - <path>
 ```
 
 ### Rules
 
+- The keys shown above are the only ones accepted: at the top level
+  (`modules`, `provider_aliases`, `provider_versions`, `remotes`,
+  `env_files`), in a module entry (`source`, `providers`, `vars`), and in a
+  `provider_aliases` entry (`account`, `region`). Any other key is a fatal
+  error. Keys inside `vars` values are free-form and not checked.
 - `instance_key` must be unique within the file. It becomes both the
   Terraform module label (`module "<instance_key>"`) and the `module`
   variable injected into that module call.
@@ -101,6 +115,20 @@ modules:
   an alias name declared in `provider_aliases`.
 
 Generation and validation rules are in `specs/08_providers.md`.
+
+### Provider versions
+
+A leaf may pin provider versions, overriding any pin inherited from the
+`vars.yaml` hierarchy:
+
+```yaml
+provider_versions:
+  aws: "5.82.2"
+```
+
+The pin narrows the constraint derived from the module source path:
+`aws/5/*` modules with the pin above generate `version = "~> 5.0, 5.82.2"`.
+Rules are in `specs/08_providers.md` ("Provider versions").
 
 ### References
 

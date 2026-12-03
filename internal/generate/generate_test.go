@@ -1419,3 +1419,128 @@ func TestGenerate_refShapeMalformed(t *testing.T) {
 		}
 	}
 }
+
+// -----------------------------------------------------------------------------
+// provider_versions
+// -----------------------------------------------------------------------------
+
+func TestGenerate_providerVersionUnpinned(t *testing.T) {
+	l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "      version = \"~> 5.0\"\n") {
+		t.Errorf("unpinned provider should keep the path-derived constraint with no comment:\n%s", out)
+	}
+}
+
+func TestGenerate_providerVersionLeafPinNarrows(t *testing.T) {
+	l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+	l.ProviderVersions = map[string]string{"aws": "5.82.2"}
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `version = "~> 5.0, 5.82.2"  # from: leaf: provider_versions`) {
+		t.Errorf("expected narrowed constraint with leaf provenance:\n%s", out)
+	}
+}
+
+func TestGenerate_providerVersionInheritedPin(t *testing.T) {
+	l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+	l.Inherited = &leaf.Inherited{
+		ProviderVersions:        map[string]string{"aws": "5.80.0"},
+		ProviderVersionsOrigins: map[string]string{"aws": filepath.Join(testCfg.Root, "infra", "aws", "vars.yaml")},
+	}
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `version = "~> 5.0, 5.80.0"  # from: infra/aws/vars.yaml: provider_versions`) {
+		t.Errorf("expected inherited pin with relative provenance:\n%s", out)
+	}
+}
+
+func TestGenerate_providerVersionLeafOverridesInherited(t *testing.T) {
+	l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+	l.ProviderVersions = map[string]string{"aws": "5.82.2"}
+	l.Inherited = &leaf.Inherited{
+		ProviderVersions:        map[string]string{"aws": "5.80.0"},
+		ProviderVersionsOrigins: map[string]string{"aws": filepath.Join(testCfg.Root, "infra", "aws", "vars.yaml")},
+	}
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `version = "~> 5.0, 5.82.2"  # from: leaf: provider_versions`) {
+		t.Errorf("leaf pin should win over inherited:\n%s", out)
+	}
+}
+
+func TestGenerate_providerVersionNoModules(t *testing.T) {
+	l := makeLeaf(nil, map[string]*leaf.Module{})
+	l.ProviderVersions = map[string]string{"aws": "5.82.2"}
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `version = "5.82.2"  # from: leaf: provider_versions`) {
+		t.Errorf("leaf without modules should emit the pin alone:\n%s", out)
+	}
+	if strings.Count(out, "      version =") != 1 {
+		t.Errorf("unpinned providers on a leaf without modules must carry no version:\n%s", out)
+	}
+}
+
+func TestGenerate_providerVersionDeclaredButUnused(t *testing.T) {
+	l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+	l.ProviderVersions = map[string]string{"datadog": "3.40.0"}
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatalf("a pin for a declared but unused provider must not fail: %v", err)
+	}
+	if strings.Contains(out, "datadog") {
+		t.Errorf("unused provider must not be emitted:\n%s", out)
+	}
+}
+
+func TestGenerate_providerVersionUndeclaredRejected(t *testing.T) {
+	t.Run("leaf", func(t *testing.T) {
+		l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+		l.ProviderVersions = map[string]string{"awss": "5.82.2"}
+		_, err := Generate(testCfg, testSeg, l)
+		if err == nil || !strings.Contains(err.Error(), `provider_versions["awss"]`) || !strings.Contains(err.Error(), "infra/aws/providers.yaml") {
+			t.Fatalf("expected undeclared-provider error, got %v", err)
+		}
+	})
+	t.Run("inherited", func(t *testing.T) {
+		l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "aws/5/vpc"}})
+		l.Inherited = &leaf.Inherited{
+			ProviderVersions:        map[string]string{"awss": "5.82.2"},
+			ProviderVersionsOrigins: map[string]string{"awss": filepath.Join(testCfg.Root, "infra", "aws", "vars.yaml")},
+		}
+		_, err := Generate(testCfg, testSeg, l)
+		if err == nil || !strings.Contains(err.Error(), "infra/aws/vars.yaml") || strings.Contains(err.Error(), testCfg.Root) {
+			t.Fatalf("expected error naming the vars.yaml relative to the root, got %v", err)
+		}
+	})
+}
+
+func TestGenerate_providersYAMLUnknownKeyRejected(t *testing.T) {
+	dir := filepath.Join(testCfg.Root, "infra", "strict")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "strict:\n  source: hashicorp/aws\n  version: \"5.82.2\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "providers.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seg := *testSeg
+	seg.Cloud = "strict"
+	l := makeLeaf([]string{"vpc"}, map[string]*leaf.Module{"vpc": {Source: "strict/5/vpc"}})
+	_, err := Generate(testCfg, &seg, l)
+	if err == nil || !strings.Contains(err.Error(), `unknown key "version"`) {
+		t.Fatalf("expected unknown-key error for providers.yaml, got %v", err)
+	}
+}

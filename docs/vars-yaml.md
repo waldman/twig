@@ -15,7 +15,7 @@ infra/<cloud>/<profile>/<region>/<env>/<class>/vars.yaml     # all leaves in cla
 
 Any leaf inherits every `vars.yaml` above it. Missing files are silently skipped.
 
-## Four top-level sections
+## Five top-level sections
 
 All optional; any other top-level key is a fatal error.
 
@@ -32,6 +32,9 @@ remotes:
 module_defaults:
   <cloud>/<major>/<module-name>:
     <var>: <value>
+
+provider_versions:   # not in infra/vars.yaml — see providers.md
+  <provider>: "<version>"
 ```
 
 ## `vars:` — reference-resolvable values
@@ -133,10 +136,11 @@ For each file walked in hierarchy order (root of `infra/` → deepest ancestor o
 - **`vars:`** — per key, closer wins.
 - **`remotes:`** — per alias, closer wins.
 - **`module_defaults:`** — per source key, then per variable inside. Two `vars.yaml` files setting different variables for the same source contribute both. Same-key collisions: closer wins.
+- **`provider_versions:`** — per provider, closer wins. See [providers.md](providers.md#pinning-provider-versions).
 
 All merges are shallow — a map value at one level is replaced entirely by a map value at a lower level. No deep merge into map contents. If you want to compose two maps, do it explicitly in one place.
 
-The leaf's own `modules.<instance>.vars` and `remotes:` merge last (after every `vars.yaml`), leaf wins per key or per alias.
+The leaf's own `modules.<instance>.vars`, `remotes:` and `provider_versions:` merge last (after every `vars.yaml`), leaf wins per key or per alias.
 
 ## Lazy emission
 

@@ -38,11 +38,12 @@ type providerEntry struct {
 }
 
 type providerReq struct {
-	hclName string
-	source  string
-	version string
-	alias   string // empty for the default provider block
-	config  map[string]interface{}
+	hclName       string
+	source        string
+	version       string
+	versionOrigin string // provenance of a provider_versions pin; empty when unpinned
+	alias         string // empty for the default provider block
+	config        map[string]interface{}
 }
 
 // hclIdentRe matches valid HCL identifiers used for provider alias names.
@@ -90,6 +91,22 @@ func loadProvidersFile(root, cloud string) (map[string]providerEntry, error) {
 	if _, ok := raw["env_files"]; ok {
 		return nil, fmt.Errorf("%s: env_files: is not supported here — declare it in infra/%s/vars.yaml instead", path, cloud)
 	}
+	names := make([]string, 0, len(raw))
+	for name := range raw {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		entry, ok := raw[name].(map[string]interface{})
+		if !ok {
+			continue // shape errors are reported by the typed decode below
+		}
+		for k := range entry {
+			if k != "source" && k != "config" {
+				return nil, fmt.Errorf("%s: %s: unknown key %q (accepted: source, config)", path, name, k)
+			}
+		}
+	}
 	var entries map[string]providerEntry
 	if err := yaml.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -97,9 +114,57 @@ func loadProvidersFile(root, cloud string) (map[string]providerEntry, error) {
 	return entries, nil
 }
 
+// versionConstraint builds a required_providers version string from the
+// module source major and an optional provider_versions pin. The pin narrows
+// the path-derived constraint rather than replacing it.
+func versionConstraint(major, pin string) string {
+	switch {
+	case major == "":
+		return pin
+	case pin == "":
+		return fmt.Sprintf("~> %s.0", major)
+	default:
+		return fmt.Sprintf("~> %s.0, %s", major, pin)
+	}
+}
+
+// effectiveProviderVersions merges inherited provider_versions with the
+// leaf's own (leaf wins per provider), checks every key against the
+// providers declared in providers.yaml, and returns the pins with their
+// provenance strings.
+func effectiveProviderVersions(root, cloud string, l *leaf.Leaf, inh *leaf.Inherited, entries map[string]providerEntry) (map[string]string, map[string]string, error) {
+	pins := make(map[string]string)
+	origins := make(map[string]string)
+	for _, name := range sortedKeys(inh.ProviderVersions) {
+		origin := relOrigin(root, inh.ProviderVersionsOrigins[name])
+		if _, ok := entries[name]; !ok {
+			return nil, nil, fmt.Errorf("%s: provider_versions[%q]: provider not declared in infra/%s/providers.yaml", origin, name, cloud)
+		}
+		pins[name] = inh.ProviderVersions[name]
+		origins[name] = origin + ": provider_versions"
+	}
+	for _, name := range sortedKeys(l.ProviderVersions) {
+		if _, ok := entries[name]; !ok {
+			return nil, nil, fmt.Errorf("provider_versions[%q]: provider not declared in infra/%s/providers.yaml", name, cloud)
+		}
+		pins[name] = l.ProviderVersions[name]
+		origins[name] = "leaf: provider_versions"
+	}
+	return pins, origins, nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // collectProviders scans module sources to derive cloud→major version, loads
 // infra/<cloud>/providers.yaml, and builds one providerReq per distinct cloud.
-func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf) ([]providerReq, error) {
+func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf, inh *leaf.Inherited) ([]providerReq, error) {
 	majors := make(map[string]string)
 	for _, key := range l.ModuleKeys {
 		src := l.Modules[key].Source
@@ -119,11 +184,16 @@ func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf)
 		return nil, err
 	}
 
+	pins, pinOrigins, err := effectiveProviderVersions(cfg.Root, seg.Cloud, l, inh, entries)
+	if err != nil {
+		return nil, err
+	}
+
 	// Build primary reqs. When no modules are declared, emit all providers
 	// from providers.yaml (so Terraform can plan destruction of state
-	// resources) without version constraints. Otherwise emit one primary
-	// block per cloud used by a module, with version constraints derived
-	// from the module source majors.
+	// resources) with only their provider_versions pin, if any. Otherwise
+	// emit one primary block per cloud used by a module, with version
+	// constraints derived from the module source majors, narrowed by pins.
 	var (
 		clouds []string
 		reqs   []providerReq
@@ -136,9 +206,11 @@ func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf)
 		for _, cloud := range clouds {
 			entry := entries[cloud]
 			reqs = append(reqs, providerReq{
-				hclName: providerHCLName(entry.Source),
-				source:  entry.Source,
-				config:  entry.Config,
+				hclName:       providerHCLName(entry.Source),
+				source:        entry.Source,
+				version:       pins[cloud],
+				versionOrigin: pinOrigins[cloud],
+				config:        entry.Config,
 			})
 		}
 	} else {
@@ -152,10 +224,11 @@ func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf)
 				return nil, fmt.Errorf("module uses cloud %q but %q is not declared in infra/%s/providers.yaml", cloud, cloud, seg.Cloud)
 			}
 			reqs = append(reqs, providerReq{
-				hclName: providerHCLName(entry.Source),
-				source:  entry.Source,
-				version: fmt.Sprintf("~> %s.0", majors[cloud]),
-				config:  entry.Config,
+				hclName:       providerHCLName(entry.Source),
+				source:        entry.Source,
+				version:       versionConstraint(majors[cloud], pins[cloud]),
+				versionOrigin: pinOrigins[cloud],
+				config:        entry.Config,
 			})
 		}
 	}
@@ -192,18 +265,15 @@ func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf)
 			cfgCopy["profile"] = a.Account
 			cfgCopy["region"] = a.Region
 
-			// Version constraint on the alias mirrors the primary if present;
-			// otherwise omitted (matches the no-modules-declared behavior).
-			version := ""
-			if major, ok := majors[cloud]; ok {
-				version = fmt.Sprintf("~> %s.0", major)
-			}
+			// Version constraint on the alias mirrors the primary's (same
+			// required_providers row): path major narrowed by any pin.
 			reqs = append(reqs, providerReq{
-				hclName: providerHCLName(entry.Source),
-				source:  entry.Source,
-				version: version,
-				alias:   name,
-				config:  cfgCopy,
+				hclName:       providerHCLName(entry.Source),
+				source:        entry.Source,
+				version:       versionConstraint(majors[cloud], pins[cloud]),
+				versionOrigin: pinOrigins[cloud],
+				alias:         name,
+				config:        cfgCopy,
 			})
 		}
 	}
@@ -311,6 +381,15 @@ func effectiveModuleVars(mod *leaf.Module, inh *leaf.Inherited) map[string]inter
 	return result
 }
 
+// relOrigin shows a vars.yaml path relative to the project root, so generated
+// output and errors never expose the local directory layout.
+func relOrigin(root, path string) string {
+	if rel, err := filepath.Rel(root, path); err == nil {
+		return filepath.ToSlash(rel)
+	}
+	return path
+}
+
 // effectiveModuleVarsWithOrigins is like effectiveModuleVars but also returns
 // per-key origin strings for provenance comments. vars.yaml origins are shown
 // relative to root so generated output never exposes the local directory layout.
@@ -321,11 +400,7 @@ func effectiveModuleVarsWithOrigins(root, instanceKey string, mod *leaf.Module, 
 		defaultsOrigins := inh.ModuleDefaultsOrigins[mod.Source]
 		for k, v := range defaults {
 			values[k] = v
-			path := defaultsOrigins[k]
-			if rel, err := filepath.Rel(root, path); err == nil {
-				path = filepath.ToSlash(rel)
-			}
-			origins[k] = fmt.Sprintf("%s: module_defaults.%q", path, mod.Source)
+			origins[k] = fmt.Sprintf("%s: module_defaults.%q", relOrigin(root, defaultsOrigins[k]), mod.Source)
 		}
 	}
 	leafOrigin := fmt.Sprintf("leaf: modules.%s.vars", instanceKey)
@@ -407,7 +482,7 @@ func Generate(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf) (string
 		}
 	}
 
-	providers, err := collectProviders(cfg, seg, l)
+	providers, err := collectProviders(cfg, seg, l, inh)
 	if err != nil {
 		return "", err
 	}
@@ -478,7 +553,10 @@ func writeTerraformBlock(b *strings.Builder, cfg *config.Config, seg *pathparse.
 			seen[p.hclName] = true
 			b.WriteString(fmt.Sprintf("    %s = {\n", p.hclName))
 			b.WriteString(fmt.Sprintf("      source  = %q\n", p.source))
-			if p.version != "" {
+			switch {
+			case p.versionOrigin != "":
+				b.WriteString(fmt.Sprintf("      version = %q  # from: %s\n", p.version, p.versionOrigin))
+			case p.version != "":
 				b.WriteString(fmt.Sprintf("      version = %q\n", p.version))
 			}
 			b.WriteString("    }\n")
