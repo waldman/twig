@@ -4,7 +4,7 @@
 twig <command> <leaf-file> [-- <terraform-flags>...]
 ```
 
-`<leaf-file>` is required — a relative or absolute path to a leaf `.yaml` file. Twig walks up from that file to find `twig.yaml` and derives the project root, path variables, and effective inherited state.
+`<leaf-file>` is required (except for `twig version`) — a relative or absolute path to a leaf `.yaml` file. Twig walks up from that file to find `twig.yaml` and derives the project root, path variables, and effective inherited state.
 
 ## Commands
 
@@ -17,6 +17,7 @@ twig <command> <leaf-file> [-- <terraform-flags>...]
 | `twig destroy <leaf>` | Generate → init → `terraform destroy`. |
 | `twig output <leaf>` | Generate → init → `terraform output`. |
 | `twig state <leaf>` | Generate → init → `terraform state <subcmd>`. |
+| `twig version` | Print twig's version (`--version` also works): the release tag, or `dev` for a local build. |
 
 **Init.** `plan`, `apply`, `destroy`, `output`, and `state` run `terraform init -reconfigure -upgrade` before the requested command, every time. `-reconfigure` picks up backend changes without a migration prompt; `-upgrade` re-resolves module and provider versions against their constraints. Flags after `--` go to the requested command, not to this init; `twig init` appends them to its own init.
 
