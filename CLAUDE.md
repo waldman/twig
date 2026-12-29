@@ -14,12 +14,31 @@ A `.claude/scripts/spec-check.sh` PreToolUse hook enforces this for AI sessions:
 
 To ack: `printf 'spec: 02_leaf_file.md\n' > .claude/spec-ack`
 
-## Test-first
+## Order: Spec > Test > Code
+
+Work proceeds in this order, and the PR's commits show it:
+
+1. **Spec** — update `specs/` (see Spec-first above).
+2. **Test** — write tests from the spec, before the code. Run them and see them fail for the expected reason: a test that passes before the code exists tests nothing.
+3. **Code** — make the tests pass.
 
 - No new logic without tests. If you're adding a code path, add a test that exercises it.
 - If you're changing a code path with existing tests, update the tests to reflect the new behavior in the same PR.
 - Bug fixes: write a failing test that reproduces the bug, then fix.
+- Pure refactors keep the existing tests passing; no new failing test is needed.
 - Tests live next to the code (`*_test.go`) — the Go convention.
+
+## Coverage
+
+CI fails a PR whose total statement coverage is below the number in `.coverage-min`, and master's branch protection requires CI to pass before merging. When a PR raises coverage, raise `.coverage-min` to the new total in the same PR; never lower it. The goal is 100%.
+
+Coverage counts lines that run, not behavior that is checked. A test must assert the behavior its lines produce — check it by breaking the line and watching the test fail.
+
+Check locally the way CI does:
+
+```
+go test -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -n 1
+```
 
 ## Docs sync
 

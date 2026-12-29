@@ -20,7 +20,17 @@ jobs:
         run: CGO_ENABLED=0 go vet ./...
 
       - name: Test
-        run: CGO_ENABLED=0 go test ./...
+        run: CGO_ENABLED=0 go test -coverprofile=coverage.out ./...
+
+      - name: Coverage gate
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}')
+          min=$(grep -v '^#' .coverage-min | tr -d '[:space:]')
+          echo "total coverage ${total}% (minimum ${min}%)"
+          if ! awk -v t="$total" -v m="$min" 'BEGIN { exit !(t + 0 >= m + 0) }'; then
+            echo "::error::total coverage ${total}% is below the minimum ${min}% in .coverage-min"
+            exit 1
+          fi
 
       - name: Build
         run: CGO_ENABLED=0 go build -o /dev/null .
