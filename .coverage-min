@@ -3,4 +3,4 @@
 #
 # Minimum total statement coverage (percent) enforced by CI.
 # Raise it when coverage rises; never lower it.
-78.7
+91.3

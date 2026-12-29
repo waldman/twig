@@ -35,10 +35,13 @@ The leaf file must be a .yaml file at:
 // version is replaced at release build time: -ldflags "-X main.version=<tag>".
 var version = "dev"
 
+// exit is os.Exit, replaceable in tests.
+var exit = os.Exit
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "twig: %v\n", err)
-		os.Exit(1)
+		exit(1)
 	}
 }
 
