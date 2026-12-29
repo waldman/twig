@@ -58,6 +58,14 @@ env_files:                           # optional — see specs/07_inherited_vars.
 - All seven path variables are injected automatically and cannot appear
   in `vars`.
 - `vars` values are strings, numbers, booleans, lists, or maps.
+- Map keys, at any depth, may be any string — e.g. tag keys such as
+  `kubernetes.io/role` or `aws:cloudformation:stack-name`. In the generated
+  HCL a key is written bare when it is an HCL identifier (a letter or `_`,
+  then letters, digits, `_` or `-`) other than `for`, and quoted otherwise:
+  `Name = "web"`, `cost-center = "42"`, `"kubernetes.io/role" = "node"`.
+  (Unquoted, Terraform reads such a key as an expression: `kubernetes.io/role`
+  becomes a reference to `kubernetes.io` divided by `role`, and a bare `for`
+  starts a `for` expression.)
 - String values, at any depth of a list or map, may contain the path
   variables `${cloud}`, `${profile}`, `${region}`, `${environment}`,
   `${class}`, and `${component}`; they are replaced with the leaf's own
