@@ -62,11 +62,38 @@ A **pure** reference — the whole value is one `${...}` token — becomes an un
 | `${modules.x.bucket_arn}` | `module.x.bucket_arn` |
 | `${remotes.vpc.main.vpc_id}` | `data.terraform_remote_state.vpc.outputs.main.vpc_id` |
 | `${modules.x.bucket_arn}/*` | `"${module.x.bucket_arn}/*"` |
+| `${remotes.net.vpc.private_subnet_ids[1]}` | `data.terraform_remote_state.net.outputs.vpc.private_subnet_ids[1]` |
 | `arn:aws:s3:::my-bucket` | `"arn:aws:s3:::my-bucket"` |
 
 Unqualified `${x.y}` is not a reference — it emits as a literal string. All three namespace prefixes are required.
 
 Each namespace has exactly one shape — any other number of segments is an error. The flat form `${remotes.<alias>.<output>}` is rejected with an error that shows the namespaced form.
+
+### Picking one element of a list output
+
+A `modules` or `remotes` reference may end in one index — a non-negative integer in brackets — to select an element of a list output. For example, three hosts each in a different private subnet:
+
+```yaml
+modules:
+  web_a:
+    source: aws/5/ec2
+    vars:
+      ec2_subnet_id: ${remotes.net.vpc.private_subnet_ids[0]}
+  web_b:
+    source: aws/5/ec2
+    vars:
+      ec2_subnet_id: ${remotes.net.vpc.private_subnet_ids[1]}
+  web_c:
+    source: aws/5/ec2
+    vars:
+      ec2_subnet_id: ${remotes.net.vpc.private_subnet_ids[2]}
+```
+
+twig checks that the module or alias exists; Terraform checks at plan time that the output is a list and the index is in range. An index is positional, so it stays correct only while the module keeps that list's order stable.
+
+Only one index, only on the last segment, and only an integer: `[0][1]`, `${remotes.net.vpc[0].ids}` and `["key"]` are errors. `${vars.<name>}` cannot be indexed — declare the element you need in `vars:` instead.
+
+Any `${modules.`, `${remotes.` or `${vars.` text that is not a valid reference — `[x]`, `[-1]`, an unclosed `[1`, or a hyphenated name like `${modules.my-vpc.id}` — fails with an error naming it, instead of reaching `main.tf`.
 
 ## `remotes:` — depend on another leaf
 
