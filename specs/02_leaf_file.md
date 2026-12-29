@@ -152,6 +152,33 @@ A reference with any other number of segments is a fatal error (see
 `specs/06_errors.md`). The flat cross-leaf form `${remotes.<alias>.<output>}`
 is rejected with an error that names the namespaced form.
 
+**Index.** A `modules` or `remotes` reference may end in one index, a
+non-negative integer literal in brackets, which selects an element of a
+list output: `${modules.<instance>.<output>[<n>]}`,
+`${remotes.<alias>.<instance>.<output>[<n>]}`. The index is copied into the
+generated expression unchanged. twig checks the reference's target as it
+does without an index; it does not check that the output is a list or that
+`<n>` is in range — Terraform reports those at plan time. An index is
+positional: it stays correct only while the module keeps the list's order
+stable.
+
+Not supported, each a fatal error:
+- an index on `vars` references (`${vars.<name>[0]}`); declare the element
+  you need in `vars:` instead
+- an index anywhere but the last segment (`${remotes.net.vpc[0].ids}`)
+- more than one index (`[0][1]`), a negative or non-integer index (`[-1]`,
+  `[x]`), an unclosed bracket (`[1`), or a quoted map key (`["a"]`)
+
+**Not a reference.** In a module's effective vars (leaf `vars` and
+inherited `module_defaults`), any `${modules.`, `${remotes.` or `${vars.`
+that does not form a valid reference — up to the next `}`, or to the end of
+the string if there is none — is a fatal error naming the offending text,
+rather than being passed through to `main.tf` for Terraform to fail on
+later. This covers malformed indexes and identifiers twig cannot
+reference, such as `${modules.my-vpc.id}`. In vars.yaml `vars:` values,
+where references are not permitted at all, such text is rejected the same
+way.
+
 A **pure** reference — the entire value string is one `${...}` token —
 becomes an unquoted HCL expression whose type matches the underlying value.
 A reference **embedded** in a longer string becomes an interpolated Terraform
@@ -162,6 +189,9 @@ string.
 | `${modules.x.bucket_arn}` | `module.x.bucket_arn` |
 | `${remotes.vpc.main.vpc_id}` | `data.terraform_remote_state.vpc.outputs.main.vpc_id` |
 | `${modules.x.bucket_arn}/*` | `"${module.x.bucket_arn}/*"` |
+| `${modules.vpc.private_subnet_ids[1]}` | `module.vpc.private_subnet_ids[1]` |
+| `${remotes.net.vpc.private_subnet_ids[1]}` | `data.terraform_remote_state.net.outputs.vpc.private_subnet_ids[1]` |
+| `subnet ${modules.vpc.ids[0]}` | `"subnet ${module.vpc.ids[0]}"` |
 | `arn:aws:s3:::my-bucket` | `"arn:aws:s3:::my-bucket"` |
 
 ### Root-level outputs

@@ -73,6 +73,8 @@ Applied against the **effective** context — leaf modules, effective merged
 | `${vars.<name>}` where `<name>` is not present in the effective merged `vars:` for this leaf | fatal |
 | Flat cross-leaf form `${remotes.<alias>.<output>}` — the error names the namespaced form `${remotes.<alias>.<instance>.<output>}` | fatal |
 | Any other reference whose segment count does not match its namespace's form — e.g. `${modules.x}`, `${modules.x.y.z}`, `${remotes.x}`, `${remotes.a.b.c.d}`, `${vars.x.y}` | fatal |
+| Index on a `vars` reference — e.g. `${vars.x[0]}` | fatal |
+| `${modules.`, `${remotes.` or `${vars.` text that is not a valid reference — e.g. `${modules.x.ids[x]}`, `${modules.x.ids[-1]}`, `${modules.x.ids[1}`, `${modules.x.ids[0][1]}`, `${modules.x.m["k"]}`, `${remotes.a.b[0].c}`, `${modules.my-vpc.id}`; the error names the text and the accepted forms | fatal |
 
 ### Inherited (vars.yaml)
 
@@ -84,7 +86,7 @@ Applied against the **effective** context — leaf modules, effective merged
 | Reserved path variable used as a key inside any `module_defaults.<source>` map | fatal |
 | Reserved ref namespace (`modules`, `remotes`, `vars`) used as a `remotes` alias in `vars.yaml` | fatal |
 | `remotes` alias in `vars.yaml` does not match `[a-zA-Z_][a-zA-Z0-9_]*` | fatal |
-| Reference (`${modules.x.y}`, `${remotes.x.y.z}`, `${vars.x}`) appears inside a `vars:` value in `vars.yaml` (references are permitted only inside `module_defaults.<source>.<var>` values) | fatal |
+| Reference (`${modules.x.y}`, `${remotes.x.y.z}`, `${vars.x}`), or `${modules.`/`${remotes.`/`${vars.` text that is not a valid reference, appears inside a `vars:` value in `vars.yaml` (references are permitted only inside `module_defaults.<source>.<var>` values) | fatal |
 | `remotes` alias in `vars.yaml` maps to a leaf path that does not match the path convention (checked lazily — only when the alias is actually referenced and the data block is emitted) | fatal |
 
 ### env_files
