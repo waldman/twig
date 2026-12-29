@@ -1628,3 +1628,19 @@ func TestGenerate_notAReferenceInInheritedVarsRejected(t *testing.T) {
 		t.Errorf("expected vars.yaml rejection naming the text, got: %v", err)
 	}
 }
+
+// References inside lists are validated like any other value: both the
+// not-a-reference check and the declared-target check must see list items.
+func TestGenerate_refInListValidated(t *testing.T) {
+	for ref, want := range map[string]string{
+		"${modules.vpc.ids[x]}":  "${modules.vpc.ids[x]} is not a valid reference",
+		"${modules.nope.ids[0]}": `undeclared module "nope"`,
+	} {
+		_, err := Generate(testCfg, testSeg, indexLeaf(map[string]interface{}{
+			"ec2_ids": []interface{}{"${modules.vpc.ids[0]}", ref},
+		}))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s in a list: expected error containing %q, got: %v", ref, want, err)
+		}
+	}
+}
