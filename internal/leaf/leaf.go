@@ -34,9 +34,9 @@ var reservedKeys = map[string]bool{
 // hclIdentRe matches the identifier charset of twig's ${...} reference
 // syntax (refRe in internal/generate). Module instance keys and remotes
 // aliases must satisfy it: a key outside it could never be referenced,
-// because refRe would not match the reference and the raw "${...}" text
-// would be emitted as a literal string. HCL itself accepts hyphens in
-// identifiers; twig's references do not.
+// because refRe would not match the reference and generation would reject
+// it as malformed. HCL itself accepts hyphens in identifiers; twig's
+// references do not.
 var hclIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 type Module struct {

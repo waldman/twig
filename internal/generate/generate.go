@@ -1,6 +1,7 @@
 package generate
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,14 +16,34 @@ import (
 	"github.com/waldman/twig/internal/pathparse"
 )
 
-// refRe matches ${<ns>.<key>[.<segment>...]}. The third group holds every
-// segment after the key, joined with dots; validateRefs enforces the single
-// shape each namespace accepts:
+// refRe matches ${<ns>.<key>[.<segment>...][[<n>]]}. The third group holds
+// every segment after the key, joined with dots; the fourth holds the
+// optional index digits. validateRefs enforces the single shape each
+// namespace accepts:
 //
 //	${modules.ec2.vpc_id}          → ns=modules, key=ec2,      field=vpc_id
 //	${remotes.vpc.network.vpc_id}  → ns=remotes, key=vpc,      field=network.vpc_id
+//	${modules.vpc.subnet_ids[1]}   → ns=modules, key=vpc,      field=subnet_ids, index=1
 //	${vars.vpn_cidr}               → ns=vars,    key=vpn_cidr, field=""
-var refRe = regexp.MustCompile(`\$\{(modules|remotes|vars)\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*))?\}`)
+var refRe = regexp.MustCompile(`\$\{(modules|remotes|vars)\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*))?(?:\[([0-9]+)\])?\}`)
+
+// refFullRe matches a string that is exactly one reference.
+var refFullRe = regexp.MustCompile(`^` + refRe.String() + `$`)
+
+// refLikeRe matches text that starts like a reference, up to the next "}" or
+// the end of the string. Any match that is not a valid reference is an error,
+// so malformed references never reach main.tf as literal text.
+var refLikeRe = regexp.MustCompile(`\$\{(?:modules|remotes|vars)\.[^}]*\}?`)
+
+const refForms = "accepted: ${modules.<instance>.<output>}, ${remotes.<alias>.<instance>.<output>}, ${vars.<name>}; a modules or remotes reference may end in one non-negative integer index, e.g. [0]"
+
+// indexSuffix renders a reference's captured index digits as HCL ("" if none).
+func indexSuffix(index string) string {
+	if index == "" {
+		return ""
+	}
+	return "[" + index + "]"
+}
 
 // outputBlockRe captures the body of each top-level output block, up to its
 // closing brace in column 0 (terraform fmt layout), so braces nested in the
@@ -450,7 +471,7 @@ func collectReferencedRemoteAliases(l *leaf.Leaf, inh *leaf.Inherited) map[strin
 	referenced := make(map[string]bool)
 	for _, key := range l.ModuleKeys {
 		effVars := effectiveModuleVars(l.Modules[key], inh)
-		_ = walkRefs(effVars, func(ns, alias, field string) error {
+		_ = walkRefs(effVars, func(ns, alias, field, index string) error {
 			if ns == "remotes" {
 				referenced[alias] = true
 			}
@@ -519,7 +540,10 @@ func Generate(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf) (string
 // vars.yaml `vars:` values. References ARE permitted inside `module_defaults`
 // values (which are validated per-consuming-leaf via validateRefs).
 func validateInheritedVars(vars map[string]interface{}) error {
-	return walkRefs(vars, func(ns, key, field string) error {
+	if bad := findMalformedRef(vars); bad != "" {
+		return fmt.Errorf("inherited vars: references (%s) are not supported in vars.yaml `vars:` section", bad)
+	}
+	return walkRefs(vars, func(ns, key, field, index string) error {
 		return fmt.Errorf("inherited vars: references (${%s.%s...}) are not supported in vars.yaml `vars:` section", ns, key)
 	})
 }
@@ -770,8 +794,8 @@ func stringToHCL(s string, resolve func(string, string, string) string, inherite
 	s = pathparse.SubstitutePathVars(s, seg)
 
 	// pure reference: entire string is exactly one ref token
-	if m := refRe.FindStringSubmatch(s); m != nil && m[0] == s {
-		ns, key, field := m[1], m[2], m[3]
+	if m := refFullRe.FindStringSubmatch(s); m != nil {
+		ns, key, field, index := m[1], m[2], m[3], m[4]
 		if ns == "vars" {
 			hcl, err := toHCL(inherited[key], resolve, inherited, seg)
 			if err != nil {
@@ -779,17 +803,17 @@ func stringToHCL(s string, resolve func(string, string, string) string, inherite
 			}
 			return hcl
 		}
-		return resolve(ns, key, field)
+		return resolve(ns, key, field) + indexSuffix(index)
 	}
 
 	// mixed or plain string — substitute refs inline and emit as quoted HCL
 	result := refRe.ReplaceAllStringFunc(s, func(match string) string {
 		sub := refRe.FindStringSubmatch(match)
-		ns, key, field := sub[1], sub[2], sub[3]
+		ns, key, field, index := sub[1], sub[2], sub[3], sub[4]
 		if ns == "vars" {
 			return fmt.Sprintf("%v", inherited[key])
 		}
-		return "${" + resolve(ns, key, field) + "}"
+		return "${" + resolve(ns, key, field) + indexSuffix(index) + "}"
 	})
 	return fmt.Sprintf("%q", result)
 }
@@ -824,17 +848,24 @@ func mapToHCL(m map[string]interface{}, resolve func(string, string, string) str
 	return "{\n" + strings.Join(lines, "\n") + "\n    }", nil
 }
 
-// validateRefs checks every reference in a module's effective vars: its shape
-// (segments after the key) and that its target is declared. Shapes:
-// ${modules.<instance>.<output>}, ${remotes.<alias>.<instance>.<output>},
-// ${vars.<name>}.
+// validateRefs checks every reference in a module's effective vars: that it
+// parses, its shape (segments after the key) and that its target is declared.
+// Shapes: ${modules.<instance>.<output>}, ${remotes.<alias>.<instance>.<output>},
+// ${vars.<name>}; the first two may end in one [<n>] index.
 func validateRefs(moduleKey string, vars map[string]interface{}, modules map[string]*leaf.Module, remoteState map[string]string, inherited map[string]interface{}) error {
-	return walkRefs(vars, func(ns, key, field string) error {
-		ref := "${" + ns + "." + key + "}"
+	if bad := findMalformedRef(vars); bad != "" {
+		return fmt.Errorf("module %q: %s is not a valid reference (%s)", moduleKey, bad, refForms)
+	}
+	return walkRefs(vars, func(ns, key, field, index string) error {
+		ref := "${" + ns + "." + key
 		segments := 0
 		if field != "" {
-			ref = "${" + ns + "." + key + "." + field + "}"
+			ref += "." + field
 			segments = strings.Count(field, ".") + 1
+		}
+		ref += indexSuffix(index) + "}"
+		if ns == "vars" && index != "" {
+			return fmt.Errorf("module %q: %s: vars references cannot be indexed; declare the element you need in vars: instead", moduleKey, ref)
 		}
 		switch ns {
 		case "modules":
@@ -866,23 +897,48 @@ func validateRefs(moduleKey string, vars map[string]interface{}, modules map[str
 	})
 }
 
-func walkRefs(v interface{}, fn func(ns, key, field string) error) error {
-	switch val := v.(type) {
-	case string:
-		for _, m := range refRe.FindAllStringSubmatch(val, -1) {
-			if err := fn(m[1], m[2], m[3]); err != nil {
+func walkRefs(v interface{}, fn func(ns, key, field, index string) error) error {
+	return walkStrings(v, func(s string) error {
+		for _, m := range refRe.FindAllStringSubmatch(s, -1) {
+			if err := fn(m[1], m[2], m[3], m[4]); err != nil {
 				return err
 			}
 		}
+		return nil
+	})
+}
+
+// findMalformedRef returns the first text in v that starts like a reference
+// but is not a valid one, or "" if there is none.
+func findMalformedRef(v interface{}) string {
+	var bad string
+	_ = walkStrings(v, func(s string) error {
+		for _, m := range refLikeRe.FindAllString(s, -1) {
+			if !refFullRe.MatchString(m) {
+				bad = m
+				return errStop
+			}
+		}
+		return nil
+	})
+	return bad
+}
+
+var errStop = errors.New("stop")
+
+func walkStrings(v interface{}, fn func(string) error) error {
+	switch val := v.(type) {
+	case string:
+		return fn(val)
 	case []interface{}:
 		for _, item := range val {
-			if err := walkRefs(item, fn); err != nil {
+			if err := walkStrings(item, fn); err != nil {
 				return err
 			}
 		}
 	case map[string]interface{}:
 		for _, item := range val {
-			if err := walkRefs(item, fn); err != nil {
+			if err := walkStrings(item, fn); err != nil {
 				return err
 			}
 		}
