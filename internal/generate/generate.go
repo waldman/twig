@@ -830,6 +830,19 @@ func sliceToHCL(items []interface{}, resolve func(string, string, string) string
 	return "[\n    " + strings.Join(parts, ",\n    ") + ",\n  ]", nil
 }
 
+// hclKeyRe matches an HCL identifier, which may be written as a bare object
+// key. HCL identifiers allow "-", unlike twig's reference syntax.
+var hclKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// hclKey renders a map key for an HCL object: bare when it is an identifier
+// other than "for" (which would start a for expression), quoted otherwise.
+func hclKey(k string) string {
+	if hclKeyRe.MatchString(k) && k != "for" {
+		return k
+	}
+	return fmt.Sprintf("%q", k)
+}
+
 func mapToHCL(m map[string]interface{}, resolve func(string, string, string) string, inherited map[string]interface{}, seg *pathparse.Segments) (string, error) {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -843,7 +856,7 @@ func mapToHCL(m map[string]interface{}, resolve func(string, string, string) str
 		if err != nil {
 			return "", err
 		}
-		lines = append(lines, fmt.Sprintf("      %s = %s", k, h))
+		lines = append(lines, fmt.Sprintf("      %s = %s", hclKey(k), h))
 	}
 	return "{\n" + strings.Join(lines, "\n") + "\n    }", nil
 }
