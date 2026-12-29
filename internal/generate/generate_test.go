@@ -1544,3 +1544,87 @@ func TestGenerate_providersYAMLUnknownKeyRejected(t *testing.T) {
 		t.Fatalf("expected unknown-key error for providers.yaml, got %v", err)
 	}
 }
+
+func indexLeaf(vars map[string]interface{}) *leaf.Leaf {
+	return &leaf.Leaf{
+		ModuleKeys: []string{"vpc", "app"},
+		Modules: map[string]*leaf.Module{
+			"vpc": {Source: "aws/5/vpc"},
+			"app": {Source: "aws/5/ec2", Vars: vars},
+		},
+		RemoteStateKeys: []string{"net"},
+		RemoteState:     map[string]string{"net": "infra/aws/example/us-east-1/base/vpc/main.yaml"},
+		Inherited:       &leaf.Inherited{Vars: map[string]interface{}{"subnets": []interface{}{"a", "b"}}},
+	}
+}
+
+func TestGenerate_refIndex(t *testing.T) {
+	out, err := Generate(testCfg, testSeg, indexLeaf(map[string]interface{}{
+		"ec2_module_subnet": "${modules.vpc.private_subnet_ids[1]}",
+		"ec2_remote_subnet": "${remotes.net.vpc.private_subnet_ids[1]}",
+		"ec2_inline":        "subnet ${modules.vpc.ids[0]}",
+		"ec2_list":          []interface{}{"${remotes.net.vpc.ids[12]}"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ec2_module_subnet = module.vpc.private_subnet_ids[1]",
+		"ec2_remote_subnet = data.terraform_remote_state.net.outputs.vpc.private_subnet_ids[1]",
+		`ec2_inline = "subnet ${module.vpc.ids[0]}"`,
+		"data.terraform_remote_state.net.outputs.vpc.ids[12],",
+		`data "terraform_remote_state" "net"`, // an indexed reference still counts as using the alias
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestGenerate_refIndexTargetStillValidated(t *testing.T) {
+	for ref, want := range map[string]string{
+		"${modules.nope.ids[0]}":     `undeclared module "nope"`,
+		"${remotes.nope.vpc.ids[0]}": `undeclared remotes alias "nope"`,
+		"${modules.vpc[0]}":          "is malformed",
+	} {
+		_, err := Generate(testCfg, testSeg, indexLeaf(map[string]interface{}{"ec2_ref": ref}))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected error containing %q, got: %v", ref, want, err)
+		}
+	}
+}
+
+func TestGenerate_varsRefIndexRejected(t *testing.T) {
+	_, err := Generate(testCfg, testSeg, indexLeaf(map[string]interface{}{"ec2_ref": "${vars.subnets[0]}"}))
+	if err == nil || !strings.Contains(err.Error(), "${vars.subnets[0]}: vars references cannot be indexed") {
+		t.Errorf("expected vars-index error, got: %v", err)
+	}
+}
+
+func TestGenerate_notAReferenceRejected(t *testing.T) {
+	for _, ref := range []string{
+		"${modules.vpc.ids[x]}",
+		"${modules.vpc.ids[-1]}",
+		"${modules.vpc.ids[1}",
+		"${modules.vpc.ids[1]",
+		"${modules.vpc.ids[0][1]}",
+		`${modules.vpc.by_az["a"]}`,
+		"${remotes.net.vpc[0].ids}",
+		"${modules.my-vpc.id}",
+		"prefix ${modules.vpc.ids[x]} suffix",
+	} {
+		_, err := Generate(testCfg, testSeg, indexLeaf(map[string]interface{}{"ec2_ref": ref}))
+		if err == nil || !strings.Contains(err.Error(), "is not a valid reference") {
+			t.Errorf("%s: expected not-a-reference error, got: %v", ref, err)
+		}
+	}
+}
+
+func TestGenerate_notAReferenceInInheritedVarsRejected(t *testing.T) {
+	l := indexLeaf(nil)
+	l.Inherited.Vars["bad"] = "${modules.vpc.ids[x]}"
+	_, err := Generate(testCfg, testSeg, l)
+	if err == nil || !strings.Contains(err.Error(), "${modules.vpc.ids[x]}") || !strings.Contains(err.Error(), "vars.yaml") {
+		t.Errorf("expected vars.yaml rejection naming the text, got: %v", err)
+	}
+}
