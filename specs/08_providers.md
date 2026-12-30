@@ -29,11 +29,17 @@ versions" below). twig reads it during generation and emits the corresponding
 - `source` is a Terraform registry source (`hashicorp/aws`,
   `datadog/datadog`, etc.). The HCL provider name is derived from the last
   segment of the source (`hashicorp/aws` → `aws`).
-- `config` values may be strings, numbers, booleans, or maps. String values
-  may reference path variables via `${cloud}`, `${profile}`, `${region}`,
-  `${environment}`, `${class}`, `${component}` and are substituted at
-  generation time. Map values are rendered as nested HCL blocks (e.g.
-  `features: {}` becomes `features {}`). Nesting is recursive.
+- `config` values may be strings, numbers, booleans, lists, or maps. String
+  values may reference path variables via `${cloud}`, `${profile}`,
+  `${region}`, `${environment}`, `${class}`, `${component}` and are
+  substituted at generation time. Map values are rendered as nested HCL
+  blocks (e.g. `features: {}` becomes `features {}`). Nesting is recursive.
+- A list is rendered as an HCL list of its items, which must be strings
+  (path variables substituted, as above), numbers, or booleans:
+  `allowed_account_ids: ["123456789012"]` becomes
+  `allowed_account_ids = ["123456789012"]`. A list item that is a list or
+  map, or any value of another type (such as an unquoted date), is a fatal
+  error naming the provider and key.
 - `env_files:` is **not** valid in `providers.yaml` — use `vars.yaml` at the
   same level instead. twig will error if `env_files:` is present.
 - Each entry accepts only `source` and `config`. Any other key (for example

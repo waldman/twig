@@ -42,7 +42,8 @@ Rules:
 - Instance keys and `remotes` aliases may not be `modules`, `remotes`, or `vars` (reserved ref namespaces).
 - Instance keys and `remotes` aliases must match `[a-zA-Z_][a-zA-Z0-9_]*`. Twig's `${...}` references cannot address a key containing a hyphen or any other character, so such keys are rejected.
 - The seven path variables (`cloud`, `profile`, `region`, `environment`, `class`, `component`, `module`) are injected automatically and may not be declared in `vars:`.
-- `vars:` values are strings, numbers, booleans, lists, or maps.
+- `vars:` values are strings, numbers, booleans, null, lists, or maps. Quote dates: YAML reads an unquoted `2026-01-01` as a date, which twig rejects with an error showing the quoted form.
+- Map keys may be any string, such as `kubernetes.io/role`; twig quotes them in the generated HCL where needed.
 - String values may contain `${cloud}`, `${profile}`, `${region}`, `${environment}`, `${class}`, and `${component}`, replaced with the leaf's own values.
 
 ## References

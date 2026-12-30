@@ -24,6 +24,8 @@ If a leaf uses modules from a cloud with no matching `providers.yaml`, twig erro
 
 The top-level key matches the `<cloud>` segment in module source paths (e.g. `aws` matches modules with source `aws/5/vpc`). Each entry accepts only `source` and `config`; any other key is a fatal error. Provider versions are not set here — see [Pinning provider versions](#pinning-provider-versions).
 
+`config` values are strings, numbers, booleans, lists, or maps. A map becomes a nested block (`assume_role: {role_arn: ...}` → `assume_role { role_arn = ... }`); a list becomes an HCL list, and its items must be strings, numbers, or booleans (`allowed_account_ids: ["123456789012"]` → `allowed_account_ids = ["123456789012"]`). Anything else — `null`, a list of maps, an unquoted date — is a fatal error naming the key.
+
 ### Example — single provider
 
 ```yaml

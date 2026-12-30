@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -302,18 +303,24 @@ func collectProviders(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf,
 	return reqs, nil
 }
 
-func writeProviderBlocks(b *strings.Builder, providers []providerReq, seg *pathparse.Segments) {
+func writeProviderBlocks(b *strings.Builder, providers []providerReq, seg *pathparse.Segments) error {
 	for _, p := range providers {
 		b.WriteString(fmt.Sprintf("provider %q {\n", p.hclName))
 		if p.alias != "" {
 			b.WriteString(fmt.Sprintf("  alias = %q\n", p.alias))
 		}
-		writeProviderConfigEntries(b, p.config, seg, "  ")
+		if err := writeProviderConfigEntries(b, p.config, seg, "  ", ""); err != nil {
+			return fmt.Errorf("provider %q: %w", p.hclName, err)
+		}
 		b.WriteString("}\n\n")
 	}
+	return nil
 }
 
-func writeProviderConfigEntries(b *strings.Builder, cfg map[string]interface{}, seg *pathparse.Segments, indent string) {
+// writeProviderConfigEntries writes one provider config map: nested maps as
+// blocks, other values as attributes. path is the dotted key path of cfg
+// within the provider's config, for error messages.
+func writeProviderConfigEntries(b *strings.Builder, cfg map[string]interface{}, seg *pathparse.Segments, indent, path string) error {
 	keys := make([]string, 0, len(cfg))
 	for k := range cfg {
 		keys = append(keys, k)
@@ -321,36 +328,74 @@ func writeProviderConfigEntries(b *strings.Builder, cfg map[string]interface{}, 
 	sort.Strings(keys)
 	for _, k := range keys {
 		v := cfg[k]
+		keyPath := path + k
 		if m, ok := v.(map[string]interface{}); ok {
 			if len(m) == 0 {
 				b.WriteString(fmt.Sprintf("%s%s {}\n", indent, k))
-			} else {
-				b.WriteString(fmt.Sprintf("%s%s {\n", indent, k))
-				writeProviderConfigEntries(b, m, seg, indent+"  ")
-				b.WriteString(fmt.Sprintf("%s}\n", indent))
+				continue
 			}
-		} else {
-			b.WriteString(fmt.Sprintf("%s%s = %s\n", indent, k, providerValToHCL(v, seg)))
+			b.WriteString(fmt.Sprintf("%s%s {\n", indent, k))
+			if err := writeProviderConfigEntries(b, m, seg, indent+"  ", keyPath+"."); err != nil {
+				return err
+			}
+			b.WriteString(fmt.Sprintf("%s}\n", indent))
+			continue
 		}
+		hcl, err := providerValToHCL(v, seg)
+		if err != nil {
+			return fmt.Errorf("config %q: %w", keyPath, err)
+		}
+		b.WriteString(fmt.Sprintf("%s%s = %s\n", indent, k, hcl))
+	}
+	return nil
+}
+
+// providerValToHCL renders a non-map provider config value: a scalar, or a
+// list of scalars.
+func providerValToHCL(v interface{}, seg *pathparse.Segments) (string, error) {
+	switch val := v.(type) {
+	case string:
+		return fmt.Sprintf("%q", pathparse.SubstitutePathVars(val, seg)), nil
+	case bool:
+		if val {
+			return "true", nil
+		}
+		return "false", nil
+	case int:
+		return fmt.Sprintf("%d", val), nil
+	case float64:
+		return fmt.Sprintf("%g", val), nil
+	case time.Time:
+		return "", unquotedDateError(val)
+	case []interface{}:
+		parts := make([]string, 0, len(val))
+		for _, item := range val {
+			switch item.(type) {
+			case []interface{}, map[string]interface{}:
+				return "", errors.New("list items must be strings, numbers, or booleans")
+			}
+			h, err := providerValToHCL(item, seg)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, h)
+		}
+		return "[" + strings.Join(parts, ", ") + "]", nil
+	case nil:
+		return "", errors.New("null is not a supported value; remove the key")
+	default:
+		return "", fmt.Errorf("unsupported type %T", v)
 	}
 }
 
-func providerValToHCL(v interface{}, seg *pathparse.Segments) string {
-	switch val := v.(type) {
-	case string:
-		return fmt.Sprintf("%q", pathparse.SubstitutePathVars(val, seg))
-	case bool:
-		if val {
-			return "true"
-		}
-		return "false"
-	case int:
-		return fmt.Sprintf("%d", val)
-	case float64:
-		return fmt.Sprintf("%g", val)
-	default:
-		return fmt.Sprintf("%q", fmt.Sprintf("%v", val))
+// unquotedDateError reports a YAML value that decoded as a date or timestamp
+// because it was not quoted, and shows the quoted form to use instead.
+func unquotedDateError(t time.Time) error {
+	text := t.Format(time.RFC3339Nano)
+	if t.Equal(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)) {
+		text = t.Format("2006-01-02")
 	}
+	return fmt.Errorf("unquoted date %s; quote it: %q", text, text)
 }
 
 // backendValToHCL renders a backend string value as HCL. Boolean-like values
@@ -517,7 +562,9 @@ func Generate(cfg *config.Config, seg *pathparse.Segments, l *leaf.Leaf) (string
 	var b strings.Builder
 
 	writeTerraformBlock(&b, cfg, seg, providers)
-	writeProviderBlocks(&b, providers, seg)
+	if err := writeProviderBlocks(&b, providers, seg); err != nil {
+		return "", err
+	}
 
 	if err := writeReferencedRemoteStateBlocks(&b, cfg, effRemote, referencedRemotes); err != nil {
 		return "", err
@@ -606,8 +653,8 @@ func writeTerraformBlock(b *strings.Builder, cfg *config.Config, seg *pathparse.
 // writeReferencedRemoteStateBlocks emits one data "terraform_remote_state" block
 // per alias in `referenced`, resolving each alias against the effective merged
 // remote_state map. Emission order is alphabetical among referenced aliases.
-// Aliases in `referenced` but missing from `effRemote` fail with a validation
-// error — that case is normally caught earlier by validateRefs.
+// Every alias in `referenced` is in `effRemote`: validateRefs has already
+// rejected references to undeclared aliases.
 func writeReferencedRemoteStateBlocks(b *strings.Builder, cfg *config.Config, effRemote map[string]string, referenced map[string]bool) error {
 	aliases := make([]string, 0, len(referenced))
 	for a := range referenced {
@@ -616,10 +663,7 @@ func writeReferencedRemoteStateBlocks(b *strings.Builder, cfg *config.Config, ef
 	sort.Strings(aliases)
 
 	for _, alias := range aliases {
-		leafPath, ok := effRemote[alias]
-		if !ok {
-			return fmt.Errorf("remote_state %q: referenced but no matching alias in effective remote_state", alias)
-		}
+		leafPath := effRemote[alias]
 		absLeaf := filepath.Join(cfg.Root, leafPath)
 		remoteSeg, err := pathparse.Parse(cfg.Root, absLeaf)
 		if err != nil {
@@ -765,7 +809,9 @@ func writeModuleBlock(b *strings.Builder, key string, mod *leaf.Module, inh *lea
 func toHCL(v interface{}, resolve func(string, string, string) string, inherited map[string]interface{}, seg *pathparse.Segments) (string, error) {
 	switch val := v.(type) {
 	case string:
-		return stringToHCL(val, resolve, inherited, seg), nil
+		return stringToHCL(val, resolve, inherited, seg)
+	case time.Time:
+		return "", unquotedDateError(val)
 	case bool:
 		if val {
 			return "true", nil
@@ -786,7 +832,7 @@ func toHCL(v interface{}, resolve func(string, string, string) string, inherited
 	}
 }
 
-func stringToHCL(s string, resolve func(string, string, string) string, inherited map[string]interface{}, seg *pathparse.Segments) string {
+func stringToHCL(s string, resolve func(string, string, string) string, inherited map[string]interface{}, seg *pathparse.Segments) (string, error) {
 	// Expand path variables (${cloud}, ${profile}, ${region}, ${environment},
 	// ${class}, ${component}) before ref processing. These come from module_defaults
 	// in vars.yaml and must be resolved to literal values here, not passed to HCL
@@ -797,25 +843,28 @@ func stringToHCL(s string, resolve func(string, string, string) string, inherite
 	if m := refFullRe.FindStringSubmatch(s); m != nil {
 		ns, key, field, index := m[1], m[2], m[3], m[4]
 		if ns == "vars" {
-			hcl, err := toHCL(inherited[key], resolve, inherited, seg)
-			if err != nil {
-				return fmt.Sprintf("%q", fmt.Sprintf("%v", inherited[key]))
-			}
-			return hcl
+			return toHCL(inherited[key], resolve, inherited, seg)
 		}
-		return resolve(ns, key, field) + indexSuffix(index)
+		return resolve(ns, key, field) + indexSuffix(index), nil
 	}
 
 	// mixed or plain string — substitute refs inline and emit as quoted HCL
+	var err error
 	result := refRe.ReplaceAllStringFunc(s, func(match string) string {
 		sub := refRe.FindStringSubmatch(match)
 		ns, key, field, index := sub[1], sub[2], sub[3], sub[4]
 		if ns == "vars" {
+			if t, ok := inherited[key].(time.Time); ok && err == nil {
+				err = unquotedDateError(t)
+			}
 			return fmt.Sprintf("%v", inherited[key])
 		}
 		return "${" + resolve(ns, key, field) + indexSuffix(index) + "}"
 	})
-	return fmt.Sprintf("%q", result)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%q", result), nil
 }
 
 func sliceToHCL(items []interface{}, resolve func(string, string, string) string, inherited map[string]interface{}, seg *pathparse.Segments) (string, error) {

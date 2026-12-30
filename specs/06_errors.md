@@ -26,6 +26,7 @@ All errors below are fatal — twig exits non-zero without invoking Terraform.
 |---|---|
 | `source` module directory does not exist (local `modules_path` only; git sources are validated by Terraform at init time) | fatal |
 | Module `source` does not match the `<cloud>/<major>/...` format | fatal |
+| Module var value of an unsupported type — in practice an unquoted date or timestamp — whether set in the leaf, in `module_defaults`, or reached through `${vars.<name>}`; the error names the module and var and says to quote the value | fatal |
 | Two modules in the same leaf use the same cloud with conflicting `<major>` versions | fatal |
 
 ### Providers
@@ -36,6 +37,7 @@ All errors below are fatal — twig exits non-zero without invoking Terraform.
 | `providers.yaml` present but missing an entry for a cloud used by the leaf | fatal |
 | `env_files:` key present in `providers.yaml` (use `vars.yaml` at the same level) | fatal |
 | Key other than `source` or `config` in a `providers.yaml` entry (e.g. `version:`) | fatal |
+| `providers.yaml` `config` value of an unsupported type (e.g. an unquoted date), or a list item that is a list or map; the error names the provider and key | fatal |
 | `provider_versions` key that is not a provider declared in `infra/<cloud>/providers.yaml`, whether set in the leaf or in any `vars.yaml` | fatal |
 | `provider_versions` value that is not a non-empty string | fatal |
 | `provider_aliases` entry missing `account` or `region` | fatal |
