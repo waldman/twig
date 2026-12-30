@@ -253,8 +253,8 @@ func TestStringToHCL(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got := stringToHCL(tc.input, resolve, inherited, testSeg)
-		if got != tc.want {
+		got, err := stringToHCL(tc.input, resolve, inherited, testSeg)
+		if err != nil || got != tc.want {
 			t.Errorf("stringToHCL(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
