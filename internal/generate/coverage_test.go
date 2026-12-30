@@ -291,6 +291,7 @@ func TestGenerate_providerConfigUnsupportedValues(t *testing.T) {
 		"list in list": {"    bad: [[1]]\n", `provider "aws": config "bad": list items must be strings, numbers, or booleans`},
 		"date":         {"    bad: 2026-01-01\n", `provider "aws": config "bad": unquoted date 2026-01-01; quote it: "2026-01-01"`},
 		"date in list": {"    bad: [2026-01-01]\n", `provider "aws": config "bad": unquoted date 2026-01-01`},
+		"null":         {"    bad: null\n", `provider "aws": config "bad": null is not a supported value; remove the key`},
 		"nested":       {"    assume_role:\n      bad: 2026-01-01\n", `provider "aws": config "assume_role.bad": unquoted date 2026-01-01`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -348,5 +349,12 @@ func TestGenerate_moduleOutputsSkipNonTF(t *testing.T) {
 	}
 	if strings.Contains(rootOutputBlock(out, "web"), "sensitive") {
 		t.Errorf("only top-level .tf files count; got:\n%s", rootOutputBlock(out, "web"))
+	}
+}
+
+func TestProviderValToHCL_unsupportedType(t *testing.T) {
+	_, err := providerValToHCL(struct{}{}, testSeg)
+	if err == nil || err.Error() != "unsupported type struct {}" {
+		t.Errorf("got: %v", err)
 	}
 }
