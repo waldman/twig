@@ -57,7 +57,13 @@ env_files:                           # optional — see specs/07_inherited_vars.
   git URL for git `modules_path`.
 - All seven path variables are injected automatically and cannot appear
   in `vars`.
-- `vars` values are strings, numbers, booleans, lists, or maps.
+- `vars` values are strings, numbers, booleans, null, lists, or maps. Any
+  other YAML value is a fatal error naming the module and var. The one such
+  value YAML produces from ordinary-looking text is an unquoted date or
+  timestamp (`expires: 2026-01-01`); the error says to quote it
+  (`expires: "2026-01-01"`). This applies wherever the value comes from —
+  the leaf, `module_defaults`, or an inherited `vars:` value reached through
+  `${vars.<name>}`.
 - Map keys, at any depth, may be any string — e.g. tag keys such as
   `kubernetes.io/role` or `aws:cloudformation:stack-name`. In the generated
   HCL a key is written bare when it is an HCL identifier (a letter or `_`,
