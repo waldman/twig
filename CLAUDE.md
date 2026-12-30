@@ -30,7 +30,7 @@ Work proceeds in this order, and the PR's commits show it:
 
 ## Coverage
 
-CI fails a PR whose total statement coverage is below the number in `.coverage-min`, and master's branch protection requires CI to pass before merging. When a PR raises coverage, raise `.coverage-min` to the new total in the same PR; never lower it. The goal is 100%.
+Coverage is 100%, and stays there: CI fails a PR whose total statement coverage is below `.coverage-min` (100.0), and master's branch protection requires CI to pass before merging. Never lower `.coverage-min`. New code arrives with the tests that cover it; a branch no test can reach is a sign it is unnecessary — remove it rather than leave it untested.
 
 Coverage counts lines that run, not behavior that is checked. A test must assert the behavior its lines produce — check it by breaking the line and watching the test fail.
 
