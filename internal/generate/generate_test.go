@@ -1644,3 +1644,44 @@ func TestGenerate_refInListValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerate_mapKeysQuotedWhenNotIdentifiers(t *testing.T) {
+	l := makeLeaf([]string{"web"}, map[string]*leaf.Module{
+		"web": {Source: "aws/5/ec2", Vars: map[string]interface{}{
+			"ec2_tags": map[string]interface{}{
+				"Name":                          "web",
+				"cost-center":                   "42",
+				"_internal":                     "x",
+				"null":                          "kept bare",
+				"for":                           "keyword",
+				"kubernetes.io/role":            "node",
+				"aws:cloudformation:stack-name": "net",
+				"1a":                            "zone",
+				"has space":                     "s",
+				"nested": map[string]interface{}{
+					"app.kubernetes.io/name": "web",
+				},
+			},
+		}},
+	})
+	out, err := Generate(testCfg, testSeg, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`      Name = "web"`,
+		`      cost-center = "42"`,
+		`      _internal = "x"`,
+		`      null = "kept bare"`,
+		`      "for" = "keyword"`,
+		`      "kubernetes.io/role" = "node"`,
+		`      "aws:cloudformation:stack-name" = "net"`,
+		`      "1a" = "zone"`,
+		`      "has space" = "s"`,
+		`      "app.kubernetes.io/name" = "web"`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("missing line %q in:\n%s", want, out)
+		}
+	}
+}
